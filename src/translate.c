@@ -140,13 +140,13 @@ unsigned transform_li(Block *blk, char **args, int num_args, uint32_t current_li
   }
   else
   {
-    uint32_t hi = (imm + 0x800) >> 12;
+    long hi = (imm + 0x800) >> 12;
     uint32_t lo = imm & 0xFFF;
     char buf[32];
-    snprintf(buf, 32, "%u", hi);
+    snprintf(buf, 32, "%ld", hi);
     char *args_lui[] = {args[0], buf};
     add_to_block(blk, "lui", args_lui, 2, current_line, offset);
-    snprintf(buf, 32, "%d", lo);
+    snprintf(buf, 32, "%u", lo);
     char *args_addi[] = {args[0], args[0], buf};
     add_to_block(blk, "addi", args_addi, 3, current_line, offset);
     return 2;
@@ -160,7 +160,7 @@ unsigned transform_mv(Block *blk, char **args, int num_args, uint32_t current_li
 {
   if (num_args != 2)
     return 0;
-  char *new_args[] = {args[0], args[1], "x0"};
+  char *new_args[] = {args[0], args[1], "0"};
   add_to_block(blk, "addi", new_args, 3, current_line, offset);
   return 1;
 }
@@ -220,9 +220,11 @@ unsigned transform_lw(Block *blk, char **args, int num_args, uint32_t current_li
 {
   if (num_args != 2)
     return 0;
-  char *new_args[] = {args[0], "0", args[1]};
-  add_to_block(blk, "lw", new_args, 3, current_line, offset);
-  return 1;
+  char *auipc_args[] = {args[0], args[1]};
+  add_to_block(blk, "auipc", auipc_args, 2, current_line, offset);
+  char *lw_args[] = {args[0], args[0], args[1]};
+  add_to_block(blk, "lw", lw_args, 3, current_line, offset);
+  return 2;
 }
 
 unsigned transform_la(Block *blk, char **args, int num_args, uint32_t current_line, uint32_t offset)
@@ -231,8 +233,8 @@ unsigned transform_la(Block *blk, char **args, int num_args, uint32_t current_li
     return 0;
   char *auipc_args[] = {args[0], args[1]};
   add_to_block(blk, "auipc", auipc_args, 2, current_line, offset);
-  char *lw_args[] = {args[0], args[0], args[1]};
-  add_to_block(blk, "lw", lw_args, 3, current_line, offset);
+  char *addi_args[] = {args[0], args[0], "0"};
+  add_to_block(blk, "addi", addi_args, 3, current_line, offset);
   return 2;
 }
 
@@ -385,10 +387,18 @@ int write_itype(FILE *output, const InstrInfo *info, char **args,
   int rs1 = translate_reg(args[1]);
   long imm = 0;
 
+  if (rd == -1 || rs1 == -1) return -1;
+
   if (translate_num(&imm, args[2], info->imm_type) == -1) {
     int64_t addr = get_offset_for_symbol(symtbl, args[2]);
     if (addr == -1) return -1;
-    imm = addr - offset;
+    if (strcmp(info->name, "lw") == 0 && strcmp(args[0], args[1]) == 0) {
+      int64_t auipc_addr = (int64_t)offset - 4;
+      int64_t hi = (addr - auipc_addr + 0x800) >> 12;
+      imm = addr - (auipc_addr + (hi << 12));
+    } else {
+      imm = addr - offset;
+    }
   }
 
   uint32_t inst = 0;
@@ -411,6 +421,7 @@ int write_stype(FILE *output, const InstrInfo *info, char **args,
   int rs2 = translate_reg(args[0]);
   long imm;
 
+  if (rs1 == -1 || rs2 == -1) return -1;
   if (translate_num(&imm, args[2], IMM_12_SIGNED) == -1) return -1;
 
   uint32_t inst = 0;
@@ -443,6 +454,7 @@ int write_sbtype(FILE *output, const InstrInfo *info, char **args,
   int rs2 = translate_reg(args[1]);
   long imm = 0;
 
+  if (rs1 == -1 || rs2 == -1) return -1;
   if (translate_num(&imm, args[2], info->imm_type) == -1) {
     int64_t addr = get_offset_for_symbol(symtbl, args[2]);
     if (addr == -1) return -1;
@@ -475,10 +487,15 @@ int write_utype(FILE *output, const InstrInfo *info, char **args,
   int rd = translate_reg(args[0]);
   long imm;
 
+  if (rd == -1) return -1;
   if (translate_num(&imm, args[1], IMM_20_UNSIGNED) == -1) {
     int64_t addr = get_offset_for_symbol(symtbl, args[1]);
     if (addr == -1) return -1;
-    imm = addr - offset;
+    if (strcmp(info->name, "auipc") == 0 || strcmp(info->name, "lui") == 0) {
+      imm = (addr - offset + 0x800) >> 12;
+    } else {
+      imm = addr - offset;
+    }
   }
 
   uint32_t inst = 0;
@@ -497,10 +514,18 @@ int write_ujtype(FILE *output, const InstrInfo *info, char **args,
 {
   if (num_args != 2) return -1;
   int rd = translate_reg(args[0]);
-  int64_t addr = get_offset_for_symbol(symtbl, args[1]);
-  if (addr == -1) return -1;
+  if (rd == -1) return -1;
 
-  int32_t imm = addr - offset;
+  long imm_val = 0;
+  int32_t imm = 0;
+  if (translate_num(&imm_val, args[1], info->imm_type) == -1) {
+    int64_t addr = get_offset_for_symbol(symtbl, args[1]);
+    if (addr == -1) return -1;
+    imm = addr - offset;
+  } else {
+    imm = (int32_t)imm_val;
+  }
+
   uint32_t inst = 0;
   inst |= info->opcode;
   inst |= (rd & 0x1F) << 7;

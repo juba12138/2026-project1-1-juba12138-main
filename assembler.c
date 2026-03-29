@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 
 #include "src/block.h"
 #include "src/tables.h"
@@ -341,15 +342,16 @@ static int parse_data_directive(uint32_t input_line, char *directive, char *rest
     while (token != NULL) {
       long num;
 
-      if (parse_data_number(token, &num) == -1) {
+      if (parse_data_number(token, &num) == -1 || num < INT32_MIN || num > 0xFFFFFFFFu) {
         raise_invalid_value(input_line, directive, token);
         return -1;
       }
 
-      data_image_push_byte(data_image, (num >> 0) & 0xFF);
-      data_image_push_byte(data_image, (num >> 8) & 0xFF);
-      data_image_push_byte(data_image, (num >> 16) & 0xFF);
-      data_image_push_byte(data_image, (num >> 24) & 0xFF);
+      uint32_t word = (uint32_t)num;
+      data_image_push_byte(data_image, (word >> 0) & 0xFF);
+      data_image_push_byte(data_image, (word >> 8) & 0xFF);
+      data_image_push_byte(data_image, (word >> 16) & 0xFF);
+      data_image_push_byte(data_image, (word >> 24) & 0xFF);
 
       *data_offset += 4;
       token = strtok(NULL, " ,\t\n");
@@ -391,18 +393,27 @@ static int parse_data_line(uint32_t input_line, char *line, SymbolTable *table,
   if (*str == '\0' || *str == '#') return 0;
      
   token = strtok(rest_ctx, IGNORE_CHARS);
+  if (!token) return 0;
 
   size_t len = strlen(token);
   if (token[len-1] == ':') {
     token[len-1] = '\0';
-    if (add_to_table(table, token, 0x10000000 + *data_offset) == -1) {
+    if (add_to_table(table, token, DATA_BASE_ADDR + *data_offset) == -1) {
+      raise_label_error(input_line, token);
       return -1;
     }
-    token = strtok(rest_ctx, " \t\n");
+    token = strtok(NULL, IGNORE_CHARS);
     if (!token) return 0;
   }
   if (token[0] == '.') {
-    return parse_data_directive(input_line, token, rest_ctx, data_image, data_offset);
+    char *arg_ctx = token + strlen(token) + 1;
+    while (*arg_ctx && strchr(IGNORE_CHARS, *arg_ctx)) {
+      arg_ctx++;
+    }
+    if (*arg_ctx == '\0') {
+      arg_ctx = NULL;
+    }
+    return parse_data_directive(input_line, token, arg_ctx, data_image, data_offset);
   }
 
   return -1;
@@ -428,7 +439,7 @@ static int parse_data_line(uint32_t input_line, char *line, SymbolTable *table,
         Returns 1.
  */
   static int add_if_label(uint32_t input_line, char* str, uint32_t byte_offset,
-                          SymbolTable* symtbl)
+                          SymbolTable* symtbl, SectionType section)
   {
     if (!str || !symtbl) {
         return -1;
@@ -449,8 +460,10 @@ static int parse_data_line(uint32_t input_line, char *line, SymbolTable *table,
         return -1;
     }
 
+    uint32_t base = section == SECTION_DATA ? DATA_BASE_ADDR : 0;
+
     // addition to symbol table
-    if (add_to_table(symtbl, str, 0x10000000u + byte_offset) == 0) {
+    if (add_to_table(symtbl, str, base + byte_offset) == 0) {
         return 1; // success
     } else {
         raise_label_error(input_line, str);
@@ -506,6 +519,7 @@ int pass_one(FILE *input, Block *blk, SymbolTable *table, DataImage *data_image)
  */
   uint32_t line = 0;
   uint32_t text_offset = 0;
+  uint32_t data_offset = 0;
   int has_error = 0;
   SectionType section = SECTION_TEXT;
 
@@ -520,21 +534,35 @@ int pass_one(FILE *input, Block *blk, SymbolTable *table, DataImage *data_image)
     while (*str == ' ' || *str == '\t') str++;
     if (*str == '\0') continue;
 
+    size_t copy_len = strlen(str) + 1;
+    char *line_copy = malloc(copy_len);
+    if (!line_copy) {
+      write_to_log("Error: allocation failed\n");
+      exit(1);
+    }
+    strcpy(line_copy, str);
+
+    char *section_token = strtok(line_copy, IGNORE_CHARS);
+    if (!section_token) {
+      free(line_copy);
+      continue;
+    }
+    if (update_section_from_token(section_token, &section)) {
+      free(line_copy);
+      continue;
+    }
+    if (section == SECTION_DATA) {
+        free(line_copy);
+        if (parse_data_line(line, str, table, data_image, &data_offset) == -1) {
+          has_error = 1;
+        }
+        continue;
+    }
+    free(line_copy);
     char *token = strtok(str, IGNORE_CHARS);
     if (!token) continue;
 
-    if (update_section_from_token(token, &section)) {
-        continue;
-    }
-
-    if (section == SECTION_DATA) {
-        parse_data_line(line, buf, table, data_image, &text_offset);
-        continue;
-    }
-
-    int label_ret = add_if_label(line, token, text_offset, table);
-    if (label_ret == -1) has_error = 1;
-
+    int label_ret = add_if_label(line, token, text_offset, table, section);
     if (label_ret == 1 || label_ret == -1) {
         token = strtok(NULL, IGNORE_CHARS);
         if (!token) continue;
@@ -611,7 +639,7 @@ int pass_two(Block *blk, SymbolTable *table, FILE *output)
 
   /* Variables for argument parsing. */
   int error = 0;
-  uint32_t current_addr = 0x10000000;
+  uint32_t current_addr = 0;
   /* Process each instruction */
   for (uint32_t i = 0; i < blk->len; ++i)
   {
@@ -619,7 +647,7 @@ int pass_two(Block *blk, SymbolTable *table, FILE *output)
     int ret = translate_inst(output, inst->name, inst->args, inst->arg_num, current_addr, table);
 
     if (ret == -1) {
-      raise_instruction_error(current_addr, inst->name, inst->args, inst->arg_num);
+      raise_instruction_error(inst->line_number, inst->name, inst->args, inst->arg_num);
       error = 1;
     }
 
@@ -769,6 +797,11 @@ int assemble(const char *in, const char *out, int test)
   }
   if (err)
   {
+    freopen(output_filename, "w", output);
+    if (output != NULL)
+    {
+      fflush(output);
+    }
     write_to_log("One or more errors encountered during assembly operation.\n");
   }
   else
