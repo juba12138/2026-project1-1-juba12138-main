@@ -168,17 +168,6 @@ static void skip_comments(char *str)
     *comment_start = '\0';
   }
 }
-/*append a byte to the end of the dynamic byte array of DataImage.*/
-static int data_image_push_byte(DataImage *image, uint8_t value)
-{
-  if (data_image_reserve(image, 1) != 0)
-  {
-    return -1;
-  }
-  image->bytes[image->len] = value;
-  image->len++;
-  return 0;
-}
 
 /*******************************
  * Implement the Following
@@ -202,8 +191,47 @@ static int data_image_push_byte(DataImage *image, uint8_t value)
  */
 static int data_image_reserve(DataImage *image, size_t additional)
 {
-  //TODO
+  if (image == NULL || additional == 0){
+    return -1;
+  }
+  size_t new_len = image->len + additional;
+  size_t new_cap;
+  if (new_len <= image->cap){
+    return 0;
+  }
+  else{
+    if (image->cap == 0){
+      new_cap = 64;
+    }
+    else{
+      new_cap = image->cap;
+      while (new_cap < new_len){
+        new_cap *=2;
+      }
+    }
+  }
+  uint8_t *new_bytes = realloc(image->bytes, new_cap);
+  if (new_bytes == NULL) {
+      return -1;
+  }
 
+  image->bytes = new_bytes;
+  image->cap = new_cap;
+
+  return 0;
+
+}
+
+/*append a byte to the end of the dynamic byte array of DataImage.*/
+static int data_image_push_byte(DataImage *image, uint8_t value)
+{
+  if (data_image_reserve(image, 1) != 0)
+  {
+    return -1;
+  }
+  image->bytes[image->len] = value;
+  image->len++;
+  return 0;
 }
 
 /**
@@ -219,7 +247,17 @@ static int data_image_reserve(DataImage *image, size_t additional)
  */
 static int parse_data_number(const char *token, long *out)
 {
-  //TODO
+  if (token == NULL || out == NULL){
+    return -1;
+  }
+  char *ptr;
+  long num = strtol(token, &ptr, 0);
+
+  if (*ptr != '\0') {
+    return -1;
+  }
+  *out = num;
+  return 0;
 }
 
 
@@ -243,7 +281,86 @@ static int parse_data_number(const char *token, long *out)
 static int parse_data_directive(uint32_t input_line, char *directive, char *rest_ctx, DataImage *data_image,
                                 uint32_t *data_offset)
 {
-  //TODO
+  char *token = strtok(rest_ctx, " ,\t\n");
+
+  if (!token) {
+    raise_miss_value(input_line, directive);
+    return -1;
+  }
+
+  if (strcmp(directive, ".space") == 0) {
+    long bytes;
+
+    if (parse_data_number(token, &bytes) == -1 || bytes < 0) {
+      raise_invalid_value(input_line, directive, token);
+      return -1;
+    }
+
+    char *extra = strtok(NULL, " ,\t\n");
+    if (extra != NULL) {
+      raise_data_error(input_line, "too many arguments for .space", NULL);
+      return -1;
+    }
+
+    if (data_image_reserve(data_image, bytes) == -1) {
+      raise_data_error(input_line, "allocation failed", NULL);
+      return -1;
+    }
+
+    for (long i = 0; i < bytes; i++) {
+      data_image_push_byte(data_image, 0);
+      *data_offset += 1;
+    }
+
+  } 
+
+  else if (strcmp(directive, ".byte") == 0) {
+    while (token != NULL) {
+      long num;
+
+      if (parse_data_number(token, &num) == -1) {
+        raise_invalid_value(input_line, directive, token);
+        return -1;
+      }
+
+      if (num < -128 || num > 255) {
+        raise_invalid_value(input_line, directive, token);
+        return -1;
+      }
+      if (data_image_push_byte(data_image, (uint8_t)num) == -1) {
+        raise_data_error(input_line, "allocation failed", NULL);
+        return -1;
+      }
+
+      *data_offset += 1;
+      token = strtok(NULL, " ,\t\n");
+    }
+  }
+
+  else if (strcmp(directive, ".word") == 0) {
+    while (token != NULL) {
+      long num;
+
+      if (parse_data_number(token, &num) == -1) {
+        raise_invalid_value(input_line, directive, token);
+        return -1;
+      }
+
+      data_image_push_byte(data_image, (num >> 0) & 0xFF);
+      data_image_push_byte(data_image, (num >> 8) & 0xFF);
+      data_image_push_byte(data_image, (num >> 16) & 0xFF);
+      data_image_push_byte(data_image, (num >> 24) & 0xFF);
+
+      *data_offset += 4;
+      token = strtok(NULL, " ,\t\n");
+    }
+  }
+  else {
+    raise_unsupported_directive(input_line, directive);
+    return -1;
+  }
+
+  return 0;
 
 }
 
@@ -265,8 +382,30 @@ static int parse_data_directive(uint32_t input_line, char *directive, char *rest
 static int parse_data_line(uint32_t input_line, char *line, SymbolTable *table,
                             DataImage *data_image, uint32_t *data_offset)
 {
-  //TODO
+  char *str = line;
+  char *token;
+  char *rest_ctx = line;
 
+  while (*str == ' ' || *str == '\t') str++;
+
+  if (*str == '\0' || *str == '#') return 0;
+     
+  token = strtok(rest_ctx, IGNORE_CHARS);
+
+  size_t len = strlen(token);
+  if (token[len-1] == ':') {
+    token[len-1] = '\0';
+    if (add_to_table(table, token, 0x10000000 + *data_offset) == -1) {
+      return -1;
+    }
+    token = strtok(rest_ctx, " \t\n");
+    if (!token) return 0;
+  }
+  if (token[0] == '.') {
+    return parse_data_directive(input_line, token, rest_ctx, data_image, data_offset);
+  }
+
+  return -1;
 }
 
 
@@ -291,13 +430,35 @@ static int parse_data_line(uint32_t input_line, char *line, SymbolTable *table,
   static int add_if_label(uint32_t input_line, char* str, uint32_t byte_offset,
                           SymbolTable* symtbl)
   {
-    // TODO
+    if (!str || !symtbl) {
+        return -1;
+    }
 
-    return 0;
+    size_t len = strlen(str);
+
+    //not end in ':' return 0
+    if (str[len - 1] != ':') {
+        return 0;
+    }
+
+    str[len - 1] = '\0';
+
+    // not a valid label
+    if (!is_valid_label(str)) {
+        raise_label_error(input_line, str);
+        return -1;
+    }
+
+    // addition to symbol table
+    if (add_to_table(symtbl, str, 0x10000000u + byte_offset) == 0) {
+        return 1; // success
+    } else {
+        raise_label_error(input_line, str);
+        return -1; //fail
+    }
   }
 
 /* First pass of the assembler.
-
    This function should read each line, strip all comments, scan for labels,
    and pass instructions to write_pass_one(). The symbol table should also
    been built and written to specified file. The input file may or may not
@@ -343,13 +504,81 @@ int pass_one(FILE *input, Block *blk, SymbolTable *table, DataImage *data_image)
       3. Handle labels
       4. Parse the instruction
  */
+  uint32_t line = 0;
+  uint32_t text_offset = 0;
+  int has_error = 0;
+  SectionType section = SECTION_TEXT;
+
+  rewind(input);
 
   while (fgets(buf, BUF_SIZE, input))
   {
+    line++;
+    skip_comments(buf);
 
+    char *str = buf;
+    while (*str == ' ' || *str == '\t') str++;
+    if (*str == '\0') continue;
+
+    char *token = strtok(str, IGNORE_CHARS);
+    if (!token) continue;
+
+    if (update_section_from_token(token, &section)) {
+        continue;
+    }
+
+    if (section == SECTION_DATA) {
+        parse_data_line(line, buf, table, data_image, &text_offset);
+        continue;
+    }
+
+    int label_ret = add_if_label(line, token, text_offset, table);
+    if (label_ret == -1) has_error = 1;
+
+    if (label_ret == 1 || label_ret == -1) {
+        token = strtok(NULL, IGNORE_CHARS);
+        if (!token) continue;
+    }
+
+    int num_args = 0;
+    char *extra_arg = NULL;
+    for (int i = 0; i < MAX_ARGS; i++) {
+        args[i] = strtok(NULL, IGNORE_CHARS);
+        if (args[i] == NULL) break;
+        num_args++;
+    }
+
+    extra_arg = strtok(NULL, IGNORE_CHARS);
+    if (extra_arg != NULL) {
+       raise_extra_argument_error(line, extra_arg);
+        has_error = 1;
+       continue;
+    }
+
+    if (num_args == 3) {
+      int reg1 = translate_reg(args[1]);
+      int reg2 = translate_reg(args[2]);
+      if (reg1 == -1 && reg2 != -1 && (
+          strcmp(token, "lb") == 0 || strcmp(token, "lh") == 0 ||
+          strcmp(token, "lw") == 0 || strcmp(token, "lbu") == 0 ||
+          strcmp(token, "lhu") == 0 || strcmp(token, "sb") == 0 ||
+          strcmp(token, "sh") == 0 || strcmp(token, "sw") == 0)) {
+        char *tmp = args[1];
+        args[1] = args[2];
+        args[2] = tmp;
+      }
+    }
+
+    int written = write_pass_one(blk, token, args, num_args, line, text_offset);
+    if (written == 0) {
+        raise_instruction_error(line, token, args, num_args);
+        has_error = 1;
+    } else {
+        text_offset += 4u * written;
+    }
   }
 
-  return 0;
+  return has_error ? -1 : 0;
 }
 
 /* Second pass of the assembler.
@@ -382,15 +611,22 @@ int pass_two(Block *blk, SymbolTable *table, FILE *output)
 
   /* Variables for argument parsing. */
   int error = 0;
+  uint32_t current_addr = 0x10000000;
   /* Process each instruction */
   for (uint32_t i = 0; i < blk->len; ++i)
   {
     Instr *inst = &blk->entries[i];
-    //TODO
+    int ret = translate_inst(output, inst->name, inst->args, inst->arg_num, current_addr, table);
 
+    if (ret == -1) {
+      raise_instruction_error(current_addr, inst->name, inst->args, inst->arg_num);
+      error = 1;
+    }
+
+    current_addr += 4;
   }
 
-  return 0;
+  return error ? -1 : 0;
 }
 
 static void close_files(int count, ...)

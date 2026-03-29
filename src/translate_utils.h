@@ -17,7 +17,10 @@ typedef enum
 
   // TODO
   /* === start === */
-
+  IMM_5_UNSIGNED,
+  IMM_13_SIGNED,
+  IMM_20_UNSIGNED,
+  IMM_21_SIGNED,
 
   /* === end === */
 } ImmType;

@@ -27,9 +27,8 @@ typedef struct {
 typedef struct {  
   //TODO
   /* Define your data structure here. */
-
-
-
+  /* arrays of symbols in table */
+  Symbol *entries; 
   /* The current length of the table. */
   uint32_t len;
   /* The current capacity of the table. */

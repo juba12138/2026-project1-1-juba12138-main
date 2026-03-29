@@ -88,6 +88,7 @@ typedef struct {
   /* Total capacity of the block */
   uint32_t cap;
 
+  uint32_t line_number;
 } Block;
 
 /* Helper function for handling block allocation failure */
